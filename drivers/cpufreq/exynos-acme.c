@@ -323,6 +323,17 @@ static int update_freq(struct exynos_cpufreq_domain *domain,
 /*********************************************************************
  *                   EXYNOS CPUFREQ DRIVER INTERFACE                 *
  *********************************************************************/
+/*
+ * The limits that the phone starts with: Samsung's. The steps above and below
+ * them are in the table and can be chosen in scaling_max_freq and
+ * scaling_min_freq. cpufreq_online() keeps the limits of the first start and
+ * puts the user's back when a cluster comes on again.
+ */
+static const struct { unsigned int min, max; } start_limits[] = {
+	{ 455000, 1794000 },	/* little */
+	{ 598000, 2704000 },	/* big */
+};
+
 static int exynos_cpufreq_driver_init(struct cpufreq_policy *policy)
 {
 	struct exynos_cpufreq_domain *domain = find_domain(policy->cpu);
@@ -335,6 +346,12 @@ static int exynos_cpufreq_driver_init(struct cpufreq_policy *policy)
 	if (ret) {
 		pr_err("%s: invalid frequency table: %d\n", __func__, ret);
 		return ret;
+	}
+
+	if (domain->id < ARRAY_SIZE(start_limits)) {
+		policy->max = clamp(start_limits[domain->id].max,
+				    policy->cpuinfo.min_freq, policy->cpuinfo.max_freq);
+		policy->min = min(max(start_limits[domain->id].min, policy->cpuinfo.min_freq), policy->max);
 	}
 
 	policy->cur = get_freq(domain);
@@ -912,6 +929,8 @@ static __init void set_boot_qos(struct exynos_cpufreq_domain *domain)
 	 * between max frequency of domain and the value defined in device tree.
 	 */
 	boot_qos = domain->max_freq;
+	if (domain->id < ARRAY_SIZE(start_limits))
+		boot_qos = min(boot_qos, start_limits[domain->id].max);
 	if (!of_property_read_u32(dn, "pm_qos-booting", &val))
 		boot_qos = min(boot_qos, val);
 
