@@ -33,7 +33,13 @@ u64 module_emit_plt_entry(struct module *mod, const Elf64_Rela *rela,
 			  Elf64_Sym *sym);
 
 #if defined(CONFIG_RANDOMIZE_BASE) || defined(CONFIG_RELOCATABLE_KERNEL)
-#ifdef CONFIG_MODVERSIONS
+/*
+ * GNU ld shifts the absolute __crc_* symbols with the kernel. LLD, the only
+ * linker that builds a RELR kernel, leaves them alone: with it, taking the
+ * offset off again makes every module fail with "disagrees about version of
+ * symbol module_layout" as soon as KASLR moves the kernel.
+ */
+#if defined(CONFIG_MODVERSIONS) && !defined(CONFIG_RELR)
 #define ARCH_RELOCATES_KCRCTAB
 #define reloc_start 		(kimage_vaddr - KIMAGE_VADDR)
 #endif
