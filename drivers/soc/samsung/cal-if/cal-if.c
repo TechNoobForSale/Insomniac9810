@@ -4,6 +4,7 @@
 #include <soc/samsung/cal-if.h>
 #include <soc/samsung/acpm_mfd.h>
 #include <linux/gaming_control.h>
+#include <dt-bindings/clock/exynos9810.h>
 
 #include "pwrcal-env.h"
 #include "pwrcal-rae.h"
@@ -71,6 +72,14 @@ int cal_dfs_set_rate(unsigned int id, unsigned long rate)
 	unsigned long temp = cal_dfs_check_gaming_mode(id);
 	if (temp)
 		rate = temp;
+
+	/*
+	 * Unchained: the display's 640 MHz step takes its clock from PLL_SHARED3,
+	 * and the crossbar's faster steps change that PLL (see unchained_ram.c).
+	 * Samsung's device tree ends at 534 MHz anyway.
+	 */
+	if (id == ACPM_DVFS_DISP && rate > 534000)
+		rate = 534000;
 
 	return __cal_dfs_set_rate(id, rate);
 }

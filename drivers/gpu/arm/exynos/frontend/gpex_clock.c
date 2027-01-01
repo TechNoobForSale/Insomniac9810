@@ -31,28 +31,9 @@
 #include <gpexbe_utilization.h>
 #include <gpexbe_debug.h>
 
-#include <linux/gaming_control.h>
-
 #include "gpex_clock_internal.h"
 
 #define CPU_MAX INT_MAX
-
-int gpu_min_clock_custom = 0;
-int gpu_custom_min_clock(int gpu_min_clock)
-{
-	gpu_min_clock_custom = gpu_min_clock;
-	return 0;
-}
-
-int gpu_max_clock_custom = 0;
-int gpu_custom_max_clock(int gpu_max_clock)
-{
-	gpu_max_clock_custom = gpu_max_clock;
-
-	gpex_clock_set(gpu_max_clock_custom);
-
-	return 0;
-}
 
 static struct _clock_info clk_info;
 
@@ -62,23 +43,14 @@ int gpex_clock_get_boot_clock()
 }
 int gpex_clock_get_max_clock()
 {
-	if (gpu_max_clock_custom > 0)
-		return gpu_max_clock_custom;
-
 	return clk_info.gpu_max_clock;
 }
 int gpex_clock_get_max_clock_limit()
 {
-	if (gpu_max_clock_custom > 0)
-		return gpu_max_clock_custom;
-
 	return clk_info.gpu_max_clock_limit;
 }
 int gpex_clock_get_min_clock()
 {
-	if (gpu_min_clock_custom > 0)
-		return gpu_min_clock_custom;
-
 	return clk_info.gpu_min_clock;
 }
 int gpex_clock_get_cur_clock()
@@ -87,16 +59,10 @@ int gpex_clock_get_cur_clock()
 }
 int gpex_clock_get_max_lock()
 {
-	if (gpu_max_clock_custom > 0)
-		return gpu_max_clock_custom;
-
 	return clk_info.max_lock;
 }
 int gpex_clock_get_min_lock()
 {
-	if (gpu_min_clock_custom > 0)
-		return gpu_min_clock_custom;
-
 	return clk_info.min_lock;
 }
 int gpex_clock_get_clock(int level)
@@ -109,9 +75,6 @@ u64 gpex_clock_get_time_busy(int level)
 }
 bool gpex_clock_get_unlock_freqs_status()
 {
-	if (gaming_mode)
-		return false;
-
 	return clk_info.unlock_freqs;
 }
 int gpex_clock_update_config_data_from_dt()
@@ -164,6 +127,10 @@ int gpex_clock_update_config_data_from_dt()
 static int set_clock_using_calapi(int clk)
 {
 	int ret = 0;
+
+	/* Unchained: whoever asks, nothing above the speed that the user allowed */
+	if (clk > gpex_unchained_ceiling())
+		clk = gpex_unchained_ceiling();
 
 	gpex_pm_lock();
 
@@ -324,8 +291,9 @@ static int gpu_check_target_clock(int clock)
 	if (gpex_clock_get_table_idx(target_clock) < 0)
 		return -1;
 
+	/* Unchained: with DVFS off the locks below don't count, the user's limit does */
 	if (!gpex_dvfs_get_status())
-		return target_clock;
+		return MIN(target_clock, gpex_unchained_ceiling());
 
 	GPU_LOG(MALI_EXYNOS_DEBUG, "clock: %d, min: %d, max: %d\n", clock, clk_info.min_lock,
 		clk_info.max_lock);
@@ -362,6 +330,7 @@ int gpex_clock_init(struct device **dev)
 	}
 
 	gpex_clock_update_config_data_from_dt();
+	gpex_unchained_init(&clk_info);
 	gpex_clock_init_time_in_state();
 	gpex_clock_sysfs_init(&clk_info);
 
@@ -379,11 +348,7 @@ void gpex_clock_term()
 
 int gpex_clock_get_table_idx(int clock)
 {
-	int fake_freq = fake_freq_gaming(DVFS_G3D);
 	int i;
-
-	if (fake_freq)
-		clock = fake_freq;
 
 	if (clock < clk_info.gpu_min_clock)
 		return -1;

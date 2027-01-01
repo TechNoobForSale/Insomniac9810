@@ -801,6 +801,7 @@ config KNOX_KAP
 
 config GAMING_CONTROL
 	tristate "Kernel gaming control"
+	depends on BROKEN # needs the custom GPU clocks that the steps of fvmap.c replace
 	help
 	  This adds support for in-kernel gaming control that hooks into
 	  specific drivers to enhance gaming experience. The driver fetches

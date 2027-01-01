@@ -23,6 +23,9 @@
 
 #include <mali_kbase.h>
 #include <linux/device.h>
+
+/* kHz, Samsung's own maximum for the GPU of this phone. It starts with it as the limit */
+#define GPU_STOCK_MAX 572000
 typedef enum {
 	GPU_CLOCK_MAX_LOCK = 0,
 	GPU_CLOCK_MIN_LOCK,
@@ -37,6 +40,8 @@ typedef enum {
 	CLBOOST_LOCK,
 	INTERACTIVE_LOCK,
 	MM_LOCK,
+	USER_LOCK, /* Unchained: the user's own limits, see gpex_unchained.c */
+	HEATGUARD_LOCK,
 	NUMBER_LOCK
 } gpex_clock_lock_type_t;
 

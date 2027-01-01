@@ -26,6 +26,8 @@
 #include <gpex_utils.h>
 #include <gpexbe_devicetree.h>
 
+#include <soc/samsung/cal-if.h>
+
 #define CPU_MAX INT_MAX
 static gpu_dt dt_info;
 static struct _dt_clock_item *clock_table;
@@ -106,6 +108,59 @@ static int read_interactive_info_array(void)
 	return 0;
 }
 
+/*
+ * Unchained: the clock driver offers speeds above the device tree's fastest row
+ * (see fvmap.c). They get rows of their own with the requests for RAM and CPU of
+ * that row. Which one may be used is the user's choice, see gpex_unchained.c.
+ *
+ * Samsung only leaves 546 and 572 MHz above 95 and 99 % of busy time. A game that
+ * is held back by the GPU often stays just below that, so the GPU would never use
+ * the speed that the user allowed. From 546 MHz up it goes on at 85 %. One step is
+ * 11 % at most, so it is still above the 70 % where it would turn around.
+ */
+#define FAST_CLOCK	546000
+#define FAST_UP		85
+#define FAST_DOWN	70
+static int add_faster_clocks(void)
+{
+	int rows = dt_info.gpu_dvfs_table_size.row;
+	struct _dt_clock_item *table;
+	unsigned long rates[48];
+	int i, num, extra = 0;
+
+	num = cal_dfs_get_lv_num(dt_info.g3d_cmu_cal_id);
+	if (num <= rows || num > ARRAY_SIZE(rates))
+		return 0;
+	if (cal_dfs_get_rate_table(dt_info.g3d_cmu_cal_id, rates) != num)
+		return 0;
+	while (extra < num && rates[extra] > clock_table[0].clock)
+		extra++;
+	if (!extra || extra == num || rates[extra] != clock_table[0].clock)
+		return 0;
+
+	table = kcalloc(rows + extra, sizeof(*table), GFP_KERNEL);
+	if (!table)
+		return -ENOMEM;
+
+	memcpy(table + extra, clock_table, rows * sizeof(*table));
+	for (i = 0; i < extra; i++) {
+		table[i] = clock_table[0];
+		table[i].clock = rates[i];
+		table[i].min_threshold = FAST_DOWN;
+	}
+	/* the fastest one keeps its 100 %, there is nothing above it */
+	for (i = 1; i < rows + extra; i++)
+		if (table[i].clock >= FAST_CLOCK && table[i].max_threshold > FAST_UP)
+			table[i].max_threshold = FAST_UP;
+
+	kfree(clock_table);
+	clock_table = table;
+	dt_info.gpu_dvfs_table_size.row = rows + extra;
+	dt_info.gpu_max_clock = rates[0];
+
+	return 0;
+}
+
 static int build_clk_table(void)
 {
 	int array_size = dt_info.gpu_dvfs_table_size.row * dt_info.gpu_dvfs_table_size.col;
@@ -170,7 +225,7 @@ static int build_clk_table(void)
 
 	kfree(raw_table);
 
-	return 0;
+	return add_faster_clocks();
 }
 
 static int build_cl_pmqos_table(void)

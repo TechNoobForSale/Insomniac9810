@@ -115,6 +115,11 @@ extern int cal_if_init(void *);
 #endif
 
 int fvmap_patch(unsigned int dvfs_type, unsigned int rate, unsigned int volt);
+int fvmap_read_rows(unsigned int id, struct dvfs_rate_volt *rows, int max);
+int fvmap_write_volt(unsigned int id, unsigned int rate, unsigned int uV);
+int fvmap_take_row(unsigned int id, unsigned int rate, unsigned int uV);
+int fvmap_release_row(unsigned int id);
+unsigned int fvmap_read_pll(unsigned int id);
 unsigned int fvmap_read(unsigned int dvfs_type, int mode, unsigned int value);
 ssize_t fvmap_print(char *buf, unsigned int dvfs_type);
 

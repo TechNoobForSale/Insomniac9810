@@ -5,6 +5,8 @@
 #include <linux/debugfs.h>
 #include <linux/uaccess.h>
 #include <linux/kobject.h>
+#include <linux/mutex.h>
+#include <dt-bindings/clock/exynos9810.h>
 #include <soc/samsung/cal-if.h>
 
 #include "fvmap.h"
@@ -253,7 +255,6 @@ int fvmap_get_raw_voltage_table(unsigned int id)
 	struct rate_volt_header *fv_table;
 	int idx, i;
 	int num_of_lv;
-	unsigned int table[20];
 
 	idx = GET_IDX(id);
 
@@ -262,10 +263,8 @@ int fvmap_get_raw_voltage_table(unsigned int id)
 	num_of_lv = fvmap_header[idx].num_of_lv;
 
 	for (i = 0; i < num_of_lv; i++)
-		table[i] = fv_table->table[i].volt;
-
-	for (i = 0; i < num_of_lv; i++)
-		printk("dvfs id : %d  %d Khz : %d uv\n", ACPM_VCLK_TYPE | id, fv_table->table[i].rate, table[i]);
+		printk("dvfs id : %d  %d Khz : %d uv\n", ACPM_VCLK_TYPE | id,
+		       fv_table->table[i].rate, fv_table->table[i].volt);
 
 	return 0;
 }
@@ -372,6 +371,509 @@ static int get_vclk_id_from_margin_id(int margin_id)
 	return -EINVAL;
 }
 
+/*
+ * Unchained: the power firmware (ACPM) keeps the speeds and voltages of every
+ * clock in its SRAM. From here on: access to single rows, bounds for voltages
+ * that come from apps, and extra rows above the fastest stock speed.
+ */
+static DEFINE_MUTEX(fvmap_lock);
+
+/* the SRAM is device memory: only touch it with whole, aligned words */
+#define sram_read(p)		__raw_readl(p)
+#define sram_write(v, p)	__raw_writel(v, p)
+
+/*
+ * The highest voltage that an app may set, in uV. A row whose own voltage is
+ * higher may keep that one. A clock that is not listed here can't get more than
+ * the chip's own values at all.
+ */
+static const struct {
+	unsigned int id;
+	unsigned int max;
+} volt_limit[] = {
+	{ ACPM_DVFS_MIF,	 950000 },
+	{ ACPM_DVFS_INT,	 900000 },
+	{ ACPM_DVFS_CPUCL0,	1200000 },
+	{ ACPM_DVFS_CPUCL1,	1256250 },
+	{ ACPM_DVFS_G3D,	1050000 },
+};
+#define VOLT_BELOW_STOCK	200000
+#define PERCENT_MIN		(-20)
+#define PERCENT_MAX		10
+#define FVMAP_MAX_DOMAIN	16
+
+/* voltages before any app changed them, per clock and row */
+static unsigned int *volt_stock[FVMAP_MAX_DOMAIN];
+
+/*
+ * A clock that runs an overclocked row (see unchained_ram.c). Its voltage belongs
+ * to that driver then: an app's undervolt, made for the stock speed, must not get
+ * below it. Percent margins are remembered and come back with the stock row.
+ */
+static struct {
+	unsigned int rate;	/* kHz, 0: the clock is free */
+	unsigned int volt;	/* uV of that row before */
+} fvmap_taken[FVMAP_MAX_DOMAIN];
+
+static struct rate_volt_header *fvmap_rows(unsigned int id, int *num_of_lv)
+{
+	struct fvmap_header *header = sram_fvmap_base;
+	int idx = GET_IDX(id);
+
+	if (!sram_fvmap_base || !fvmap_base || !IS_ACPM_VCLK(id) ||
+	    idx >= cmucal_get_list_size(ACPM_VCLK_TYPE))
+		return NULL;
+
+	*num_of_lv = header[idx].num_of_lv;
+	return sram_fvmap_base + header[idx].o_ratevolt;
+}
+
+/* unchained-bounds-begin (this part is also tested on a PC) */
+static unsigned int volt_max(unsigned int id, unsigned int stock)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(volt_limit); i++)
+		if (volt_limit[i].id == id)
+			return max(volt_limit[i].max, stock);
+
+	return stock;
+}
+
+/* @percent: the firmware adds this much to every row of the clock */
+static bool volt_allowed(unsigned int id, unsigned int stock, unsigned int uV, int percent)
+{
+	unsigned int worst = uV;
+
+	if (!stock || uV > 2000000 || uV + VOLT_BELOW_STOCK < stock)
+		return false;
+	if (percent > 0)
+		worst += uV / 100 * percent;
+
+	return worst <= volt_max(id, stock);
+}
+/* unchained-bounds-end */
+
+/* what the firmware should add to every row of the clock now */
+static int fvmap_percent(unsigned int id)
+{
+	struct vclk *vclk = cmucal_get_node(id);
+
+	if (GET_IDX(id) < FVMAP_MAX_DOMAIN && fvmap_taken[GET_IDX(id)].rate)
+		return 0;
+
+	return vclk ? percent_margin_table[vclk->margin_id] : 0;
+}
+
+static int fvmap_percent_allowed(unsigned int id, int percent)
+{
+	struct rate_volt_header *fv;
+	int i, num_of_lv, idx = GET_IDX(id);
+
+	if (percent < PERCENT_MIN || percent > PERCENT_MAX)
+		return -EINVAL;
+	if (percent <= 0)
+		return 0;
+
+	fv = fvmap_rows(id, &num_of_lv);
+	if (!fv || idx >= FVMAP_MAX_DOMAIN || !volt_stock[idx])
+		return -ENODEV;
+	for (i = 0; i < num_of_lv; i++)
+		if (!volt_allowed(id, volt_stock[idx][i], sram_read(&fv->table[i].volt), percent))
+			return -ERANGE;
+
+	return 0;
+}
+
+/* with fvmap_lock */
+static int __fvmap_write_volt(unsigned int id, unsigned int rate, unsigned int uV)
+{
+	struct rate_volt_header *fv, *copy;
+	int i, num_of_lv, idx = GET_IDX(id), ret = -EINVAL;
+
+	fv = fvmap_rows(id, &num_of_lv);
+	if (!fv || idx >= FVMAP_MAX_DOMAIN || !volt_stock[idx])
+		return -ENODEV;
+	if (uV > 2000000)
+		return -ERANGE;
+	uV = DIV_ROUND_UP(uV, STEP_UV) * STEP_UV;
+
+	copy = fvmap_base + ((struct fvmap_header *)fvmap_base)[idx].o_ratevolt;
+
+	for (i = 0; i < num_of_lv; i++) {
+		if (sram_read(&fv->table[i].rate) != rate)
+			continue;
+		if (!volt_allowed(id, volt_stock[idx][i], uV, fvmap_percent(id))) {
+			pr_warn("unchained: %u uV for %u kHz is out of bounds (stock %u, limit %u)\n",
+				uV, rate, volt_stock[idx][i], volt_max(id, volt_stock[idx][i]));
+			ret = -ERANGE;
+			break;
+		}
+		sram_write(uV, &fv->table[i].volt);
+		copy->table[i].volt = uV;
+		/* report what the SRAM really holds now */
+		ret = sram_read(&fv->table[i].volt) == uV ? 0 : -EIO;
+		/*
+		 * The firmware only looks at the row when the speed changes. A
+		 * margin makes it set the voltage again, so a clock that stays
+		 * at this speed gets the new one too.
+		 */
+		cal_dfs_set_volt_margin(id, fvmap_percent(id));
+		break;
+	}
+
+	return ret;
+}
+
+int fvmap_write_volt(unsigned int id, unsigned int rate, unsigned int uV)
+{
+	int ret = -EBUSY;
+
+	mutex_lock(&fvmap_lock);
+	if (GET_IDX(id) >= FVMAP_MAX_DOMAIN || fvmap_taken[GET_IDX(id)].rate != rate)
+		ret = __fvmap_write_volt(id, rate, uV);
+	mutex_unlock(&fvmap_lock);
+
+	return ret;
+}
+
+/*
+ * The row @rate runs faster than stock from now on and needs @uV. Call it again
+ * for another voltage. Other rows of the clock stay free, but get no margin.
+ */
+int fvmap_take_row(unsigned int id, unsigned int rate, unsigned int uV)
+{
+	struct rate_volt_header *fv;
+	int i, num_of_lv, idx = GET_IDX(id), ret;
+	unsigned int volt = 0;
+
+	fv = fvmap_rows(id, &num_of_lv);
+	if (!fv || idx >= FVMAP_MAX_DOMAIN || !rate)
+		return -ENODEV;
+
+	mutex_lock(&fvmap_lock);
+	if (!fvmap_taken[idx].rate) {
+		for (i = 0; i < num_of_lv; i++)
+			if (sram_read(&fv->table[i].rate) == rate)
+				volt = sram_read(&fv->table[i].volt);
+		fvmap_taken[idx].volt = volt;
+		fvmap_taken[idx].rate = volt ? rate : 0;
+	}
+	ret = fvmap_taken[idx].rate == rate ? __fvmap_write_volt(id, rate, uV) : -EINVAL;
+	mutex_unlock(&fvmap_lock);
+
+	return ret;
+}
+
+/* the row is stock again: its voltage and the margin from before come back */
+int fvmap_release_row(unsigned int id)
+{
+	int idx = GET_IDX(id), ret = 0;
+	unsigned int rate;
+
+	if (idx >= FVMAP_MAX_DOMAIN)
+		return -ENODEV;
+
+	mutex_lock(&fvmap_lock);
+	rate = fvmap_taken[idx].rate;
+	if (rate) {
+		fvmap_taken[idx].rate = 0;
+		ret = __fvmap_write_volt(id, rate, fvmap_taken[idx].volt);
+	}
+	mutex_unlock(&fvmap_lock);
+
+	return ret;
+}
+
+static void fvmap_keep_stock(void)
+{
+	int i, k, num_of_lv, size = cmucal_get_list_size(ACPM_VCLK_TYPE);
+	struct rate_volt_header *fv;
+
+	for (i = 0; i < size && i < FVMAP_MAX_DOMAIN; i++) {
+		fv = fvmap_rows(ACPM_VCLK_TYPE | i, &num_of_lv);
+		if (!fv || !num_of_lv)
+			continue;
+		volt_stock[i] = kcalloc(num_of_lv, sizeof(**volt_stock), GFP_KERNEL);
+		for (k = 0; volt_stock[i] && k < num_of_lv; k++)
+			volt_stock[i][k] = sram_read(&fv->table[k].volt);
+	}
+}
+
+/*
+ * Extra speeds above the fastest one of a clock that is made by a PLL alone
+ * (the GPU). The firmware's tables have no room for more rows, so a longer
+ * copy goes into a part of the SRAM that the firmware leaves empty, and the
+ * clock's header is pointed at it. The firmware reads the header on every
+ * switch and searches the row by its rate, so nothing else has to know. It
+ * then switches to the new speeds in the same way as between the stock ones:
+ * voltage first, GPU on the switch clock while the PLL locks.
+ *
+ * SRAM offsets from the start of the table: the RAM's parameters end at 0x1598
+ * and the saved RAM training starts at 0x1900.
+ */
+#define FVMAP_SPARE		0x15c0
+#define FVMAP_SPARE_END		0x1900
+#define FVMAP_MAX_LV		24
+
+struct fvmap_extra {
+	u32 rate;		/* kHz, fastest first */
+	u32 volt;		/* uV above the chip's own voltage for its fastest stock speed */
+	u32 mdiv;		/* the divider P stays, S is 0 */
+};
+
+/*
+ * 26 MHz x M / 4. The idea of GPU steps above 598 MHz on this phone, and the
+ * proof that 650 MHz works, are RestlessGoose's (Cadenza kernel).
+ */
+static const struct fvmap_extra gpu_extra[] = {
+	{ 1053000, 287500, 162 },
+	{  949000, 193750, 146 },
+	{  910000, 168750, 140 },
+	{  851500, 125000, 131 },
+	{  812500, 106250, 125 },
+	{  767000,  81250, 118 },
+	{  728000,  62500, 112 },
+	{  682500,  37500, 105 },
+	{  650000,  25000, 100 },
+};
+#define GPU_TOP_KHZ		1053000
+
+/* unchained-sram-begin (this part is also built against a copy of the SRAM) */
+static int fvmap_sram_extend(void __iomem *sram, int idx,
+			     const struct fvmap_extra *extra, int num,
+			     u32 pms_mask, u32 m_shift, u32 max_uV)
+{
+	void __iomem *hdr = sram + idx * sizeof(struct fvmap_header);
+	u32 h[6], old[6], area[(FVMAP_SPARE_END - FVMAP_SPARE) / 4];
+	u32 *pll, *rows, top_uV;
+	u8 *tab;
+	int lv, npms, size, i, o_mem, o_pll, o_rv, o_tab;
+
+	for (i = 0; i < 6; i++)
+		h[i] = old[i] = sram_read(hdr + 4 * i);
+
+	/* one member, and that is a PLL: no muxes, dividers or gates */
+	lv = (h[0] >> 8) & 0xff;
+	if ((h[0] >> 16) != 0x0101 || (h[1] & 0xffff) || (h[2] & 0xff00) ||
+	    lv < 3 || lv + num > FVMAP_MAX_LV || (h[2] & 0xff) >= lv)
+		return -EOPNOTSUPP;
+
+	o_mem = h[4] >> 16;
+	o_rv = h[5] & 0xffff;
+	o_tab = h[5] >> 16;
+	if ((o_mem | o_rv | o_tab) & 3 || o_mem >= FVMAP_SPARE ||
+	    o_rv >= FVMAP_SPARE || o_tab >= FVMAP_SPARE)
+		return -EOPNOTSUPP;
+	o_pll = sram_read(sram + o_mem) & 0xffff;
+	if ((o_pll & 3) || o_pll >= FVMAP_SPARE)
+		return -EOPNOTSUPP;
+	npms = sram_read(sram + o_pll + 4) >> 16;
+	if (npms < 3 || npms + num > FVMAP_MAX_LV)
+		return -EOPNOTSUPP;
+
+	/* member list, PLL, rates with voltages, PLL setting of each level */
+	memset(area, 0, sizeof(area));
+	area[0] = FVMAP_SPARE + 4;
+	pll = area + 1;
+	pll[0] = sram_read(sram + o_pll);
+	pll[1] = (sram_read(sram + o_pll + 4) & 0xffff) | (npms + num) << 16;
+	for (i = 0; i < npms; i++)
+		pll[2 + i] = sram_read(sram + o_pll + 8 + 4 * i);
+	for (i = 0; i < num; i++)
+		pll[2 + npms + i] = (pll[2] & ~pms_mask) | extra[i].mdiv << m_shift;
+
+	rows = pll + 2 + npms + num;
+	for (i = 0; i < 2 * lv; i++)
+		rows[2 * num + i] = sram_read(sram + o_rv + 4 * i);
+	top_uV = rows[2 * num + 1];
+	if (rows[2 * num] >= extra[num - 1].rate || top_uV < 500000 || top_uV >= max_uV)
+		return -EOPNOTSUPP;
+	for (i = 0; i < num; i++) {
+		rows[2 * i] = extra[i].rate;
+		rows[2 * i + 1] = min(top_uV + extra[i].volt, max_uV);
+	}
+
+	tab = (u8 *)(rows + 2 * (lv + num));
+	for (i = 0; i < num; i++)
+		tab[i] = npms + i;
+	for (i = 0; i < lv; i++) {
+		tab[num + i] = sram_read(sram + o_tab + (i & ~3)) >> 8 * (i & 3);
+		if (tab[num + i] >= npms)
+			return -EOPNOTSUPP;
+	}
+
+	size = DIV_ROUND_UP((tab + lv + num) - (u8 *)area, 4);
+	if (size > ARRAY_SIZE(area))
+		return -ENOSPC;
+
+	for (i = 0; i < ARRAY_SIZE(area); i++)
+		if (sram_read(sram + FVMAP_SPARE + 4 * i))
+			return -EBUSY;
+	for (i = 0; i < size; i++)
+		sram_write(area[i], sram + FVMAP_SPARE + 4 * i);
+	for (i = 0; i < size; i++)
+		if (sram_read(sram + FVMAP_SPARE + 4 * i) != area[i])
+			return -EIO;
+
+	/*
+	 * Now the header, in an order that is valid after each write: the new
+	 * PLL list starts with the old one, and a search never gets to the
+	 * rows after the slowest one.
+	 */
+	h[4] = (h[4] & 0xffff) | FVMAP_SPARE << 16;
+	h[0] = (h[0] & ~0xff00) | (lv + num) << 8;
+	h[5] = (FVMAP_SPARE + (u32)((u8 *)rows - (u8 *)area)) |
+	       (FVMAP_SPARE + (u32)(tab - (u8 *)area)) << 16;
+	h[2] += num;
+	mb();
+	sram_write(h[4], hdr + 16);
+	sram_write(h[0], hdr);
+	sram_write(h[5], hdr + 20);
+	sram_write(h[2], hdr + 8);
+	mb();
+
+	for (i = 0; i < 6; i++)
+		if (sram_read(hdr + 4 * i) != h[i])
+			break;
+	if (i == 6)
+		return lv + num;
+
+	sram_write(old[2], hdr + 8);
+	sram_write(old[5], hdr + 20);
+	sram_write(old[0], hdr);
+	sram_write(old[4], hdr + 16);
+
+	return -EIO;
+}
+/* unchained-sram-end */
+
+/* same rows for the kernel: its copy of the table, the PLL's and the clock's */
+static int fvmap_extend(unsigned int id, const struct fvmap_extra *extra, int num)
+{
+	struct fvmap_header *map = fvmap_base;
+	struct cmucal_pll_table *pll_table;
+	struct rate_volt_header *fv, *copy;
+	struct vclk *vclk = cmucal_get_node(id);
+	struct vclk_lut *lut;
+	struct cmucal_clk *clk;
+	struct cmucal_pll *pll;
+	unsigned int *params;
+	int idx = GET_IDX(id), i, lv, top;
+	u32 mask;
+
+	if (!vclk || !vclk->lut || !vclk->list || vclk->num_list != 1 ||
+	    !IS_PLL(vclk->list[0]))
+		return -EOPNOTSUPP;
+	clk = cmucal_get_node(vclk->list[0]);
+	if (!clk)
+		return -EOPNOTSUPP;
+	pll = to_pll_clk(clk);
+	top = vclk->lut[0].params[0];
+	if (!pll->rate_table || top < 0 || top >= pll->rate_count ||
+	    vclk->num_rates != map[idx].num_of_lv)
+		return -EOPNOTSUPP;
+
+	/* the speeds have to be what the PLL makes of them, and none above the top one */
+	for (i = 0; i < num; i++)
+		if (26000 * extra[i].mdiv / pll->rate_table[top].pdiv != extra[i].rate ||
+		    extra[i].rate > GPU_TOP_KHZ)
+			return -ERANGE;
+
+	lut = kcalloc(vclk->num_rates + num, sizeof(*lut), GFP_KERNEL);
+	params = kcalloc(num, sizeof(*params), GFP_KERNEL);
+	pll_table = kcalloc(pll->rate_count + num, sizeof(*pll_table), GFP_KERNEL);
+	if (!lut || !params || !pll_table) {
+		lv = -ENOMEM;
+		goto err;
+	}
+
+	/* the PLL's fields are where they are expected? */
+	if (pll->m_shift != 16 || pll->m_width != 10 || pll->p_shift != 8 ||
+	    pll->s_shift != 0 || pll->s_width != 3) {
+		lv = -EOPNOTSUPP;
+		goto err;
+	}
+	mask = (BIT(pll->m_width) - 1) << pll->m_shift |
+	       (BIT(pll->s_width) - 1) << pll->s_shift;
+	lv = fvmap_sram_extend(sram_fvmap_base, idx, extra, num, mask, pll->m_shift,
+			       volt_max(id, 0));
+	if (lv < 0)
+		goto err;
+
+	memcpy(pll_table, pll->rate_table, pll->rate_count * sizeof(*pll_table));
+	memcpy(lut + num, vclk->lut, vclk->num_rates * sizeof(*lut));
+	for (i = 0; i < num; i++) {
+		struct cmucal_pll_table *t = &pll_table[pll->rate_count + i];
+
+		*t = pll->rate_table[top];
+		t->rate = extra[i].rate * 1000;
+		t->mdiv = extra[i].mdiv;
+		t->sdiv = 0;
+		params[i] = pll->rate_count + i;
+		lut[i].rate = extra[i].rate;
+		lut[i].params = &params[i];
+	}
+	pll->rate_table = pll_table;
+	pll->rate_count += num;
+	vclk->lut = lut;
+	vclk->num_rates += num;
+	vclk->max_freq = extra[0].rate;
+
+	for (i = 0; i < 6; i++)
+		((u32 *)&map[idx])[i] = sram_read((u32 *)sram_fvmap_base + 6 * idx + i);
+	fv = sram_fvmap_base + map[idx].o_ratevolt;
+	copy = fvmap_base + map[idx].o_ratevolt;
+	for (i = 0; i < lv; i++) {
+		copy->table[i].rate = sram_read(&fv->table[i].rate);
+		copy->table[i].volt = sram_read(&fv->table[i].volt);
+		pr_info("unchained: %s level %d: %u kHz %u uV\n", vclk->name, i,
+			copy->table[i].rate, copy->table[i].volt);
+	}
+
+	return 0;
+err:
+	kfree(lut);
+	kfree(params);
+	kfree(pll_table);
+
+	return lv;
+}
+
+/*
+ * Frequency that the PLL behind a clock is set to right now, in kHz. This
+ * doesn't use ra_recalc_rate(): that counts in Hz with 32 bits, and the PLL of
+ * the RAM runs faster than 4.29 GHz.
+ */
+unsigned int fvmap_read_pll(unsigned int id)
+{
+	struct vclk *vclk = cmucal_get_node(id);
+	unsigned int con0, m, p, s;
+	struct cmucal_clk *clk;
+	struct cmucal_pll *pll;
+	int i;
+
+	if (!vclk || !vclk->list)
+		return 0;
+
+	for (i = 0; i < vclk->num_list; i++) {
+		if (vclk->list[i] == EMPTY_CLK_ID || !IS_PLL(vclk->list[i]))
+			continue;
+
+		clk = cmucal_get_node(vclk->list[i]);
+		if (!clk || !clk->pll_con0)
+			return 0;
+		pll = to_pll_clk(clk);
+		con0 = readl(clk->pll_con0);
+		m = (con0 >> pll->m_shift) & (BIT(pll->m_width) - 1);
+		p = (con0 >> pll->p_shift) & (BIT(pll->p_width) - 1);
+		s = (con0 >> pll->s_shift) & (BIT(pll->s_width) - 1);
+		return p ? 26000 * m / (p << s) : 0;
+	}
+
+	return 0;
+}
+
 #define attr_percent(margin_id, type)								\
 static ssize_t show_##type##_percent								\
 (struct kobject *kobj, struct kobj_attribute *attr, char *buf)					\
@@ -382,19 +884,22 @@ static ssize_t show_##type##_percent								\
 static ssize_t store_##type##_percent								\
 (struct kobject *kobj, struct kobj_attribute *attr, const char *buf, size_t count)		\
 {												\
-	int input, vclk_id;									\
+	int input, vclk_id, ret;								\
 												\
-	if (!sscanf(buf, "%d", &input))								\
-		return -EINVAL;									\
-												\
-	if (input < -100 || input > 100)							\
-		return -EINVAL;									\
+	if (sscanf(buf, "%d", &input) != 1)						\
+		return -EINVAL;								\
 												\
 	vclk_id = get_vclk_id_from_margin_id(margin_id);					\
-	if (vclk_id == -EINVAL)									\
-		return vclk_id;									\
+	if (vclk_id == -EINVAL)								\
+		return vclk_id;								\
+	ret = fvmap_percent_allowed(vclk_id | ACPM_VCLK_TYPE, input);			\
+	if (ret)										\
+		return ret;									\
+	mutex_lock(&fvmap_lock);								\
 	percent_margin_table[margin_id] = input;						\
-	cal_dfs_set_volt_margin(vclk_id | ACPM_VCLK_TYPE, input);				\
+	cal_dfs_set_volt_margin(vclk_id | ACPM_VCLK_TYPE,					\
+				fvmap_percent(vclk_id | ACPM_VCLK_TYPE));			\
+	mutex_unlock(&fvmap_lock);								\
 												\
 	return count;										\
 }												\
@@ -577,7 +1082,7 @@ static void fvmap_copy_from_sram(void __iomem *map_base, void __iomem *sram_base
 		new = map_base + fvmap_header[i].o_ratevolt;
 
 		/*
-		 * Insomniac: never sort the RAM's voltages. Samsung leaves low
+		 * Unchained: never sort the RAM's voltages. Samsung leaves low
 		 * dummy values in the unused 2002/2093 rows, so sorting moved the
 		 * 1794 MHz voltage up to the top row and ran the RAM 25 mV too low.
 		 */
@@ -614,104 +1119,20 @@ static void fvmap_copy_from_sram(void __iomem *map_base, void __iomem *sram_base
 	}
 }
 
-static int patch_fvmap(void __iomem *map_base, unsigned int dvfs_type, unsigned int rate, unsigned int volt)
-{
-	volatile struct fvmap_header *fvmap_header;
-	struct rate_volt_header *rvh;
-	bool exists = false;
-	int size, rest;
-	int i, j, k;
-	int ret = 0;
-
-	if (rate < 1)
-		return -1;
-
-	fvmap_header = map_base;
-	size = cmucal_get_list_size(ACPM_VCLK_TYPE);
-
-	if (volt > 10000)
-		if ((rest = volt % STEP_UV) != 0) 
-				volt += STEP_UV - rest;
-
-	for (i = 0; i < size; i++) {
-		if (fvmap_header[i].dvfs_type == dvfs_type) {
-			rvh = map_base + fvmap_header[i].o_ratevolt;
-
-			for (j = 0; j < fvmap_header[i].num_of_lv; j++) {
-				if (rvh->table[j].rate == rate) {
-					exists = true;
-					break;
-				}
-			}
-
-			if (exists) {
-				if (volt > 0) {
-					for (j = 0; j < fvmap_header[i].num_of_lv; j++) {
-						if (rvh->table[j].rate == rate) {
-							if (volt > 10000)
-								rvh->table[j].volt = volt;
-							else
-								rvh->table[j].volt += volt * STEP_UV;
-							break;
-						}
-					}
-				} else {
-					for (j = 0; j < fvmap_header[i].num_of_lv; j++) {
-						if (rvh->table[j].rate == rate) {
-							for (k = j; k < fvmap_header[i].num_of_lv - 1; k++) {
-								rvh->table[k].rate = rvh->table[k + 1].rate;
-								rvh->table[k].volt = rvh->table[k + 1].volt;
-							}
-							fvmap_header[i].num_of_lv--;
-							break;
-						}
-					}
-				}
-				ret = 1;
-			} else {
-				int insertPosition = -1;
-
-				for (j = 0; j < fvmap_header[i].num_of_lv; j++) {
-					if (rvh->table[j].rate < rate) {
-						insertPosition = j;
-						break;
-					}
-				}
-
-				if (insertPosition < 0)
-					insertPosition = fvmap_header[i].num_of_lv;
-
-				for (j = fvmap_header[i].num_of_lv; j > insertPosition; j--) {
-					rvh->table[j].rate = rvh->table[j - 1].rate;
-					rvh->table[j].volt = rvh->table[j - 1].volt;
-				}
-
-				rvh->table[insertPosition].rate = rate;
-				if (volt > 10000)
-					rvh->table[insertPosition].volt = volt;
-				else if (volt > 0)
-					rvh->table[insertPosition].volt += volt * STEP_UV;
-
-				fvmap_header[i].num_of_lv++;
-			}
-			break;
-		}
-	}
-
-	return ret;
-}
-
+/*
+ * Voltage of one row, from an app or a script. xxTR's version also added and
+ * removed rows: a new row has no PLL setting in the firmware, so that is gone.
+ */
 int fvmap_patch(unsigned int dvfs_type, unsigned int rate, unsigned int volt)
 {
-	int ret;
+	struct fvmap_header *map = fvmap_base;
+	int i, size = cmucal_get_list_size(ACPM_VCLK_TYPE);
 
-	ret = patch_fvmap(fvmap_base, dvfs_type, rate, volt);
-	if (ret == 1) {
-		ret = 0;
-		patch_fvmap(sram_fvmap_base, dvfs_type, rate, volt);
-	}
+	for (i = 0; i < size; i++)
+		if (map[i].dvfs_type == dvfs_type && map[i].num_of_lv)
+			return fvmap_write_volt(ACPM_VCLK_TYPE | i, rate, volt);
 
-	return ret;
+	return -EINVAL;
 }
 
 static unsigned int read_fvmap(void __iomem *map_base, unsigned int dvfs_type, int mode, unsigned int value)
@@ -765,43 +1186,32 @@ static ssize_t show_patch(struct kobject *kobj, struct kobj_attribute *attr, cha
 
 static ssize_t store_patch(struct kobject *kobj, struct kobj_attribute *attr, const char *buf, size_t count)
 {
-	volatile struct fvmap_header *fvmap_header;
-	unsigned int dvfs, rate, volt = 0;
+	int size = cmucal_get_list_size(ACPM_VCLK_TYPE);
+	struct fvmap_header *map = fvmap_base;
+	unsigned int dvfs, rate, volt;
 	struct vclk *vclk;
-	char dvfs_name[63];
-	size_t ret;
-	int size;
-	int i;
+	char text[64], name[32];
+	int i, ret;
 
-	if (sscanf(buf, "%s %u %u", dvfs_name, &rate, &volt) != 3 &&
-		sscanf(buf, "%u %u %u", &dvfs, &rate, &volt) != 3 &&
-		sscanf(buf, "%s:%u:%u", dvfs_name, &rate, &volt) != 3 &&
-		sscanf(buf, "%u:%u:%u", &dvfs, &rate, &volt) != 3)
+	strlcpy(text, buf, sizeof(text));
+	strreplace(text, ':', ' ');
+	if (sscanf(text, "%31s %u %u", name, &rate, &volt) != 3)
 		return -EINVAL;
 
-	if (!dvfs) {
-		fvmap_header = fvmap_base;
-		size = cmucal_get_list_size(ACPM_VCLK_TYPE);
-
+	if (kstrtouint(name, 0, &dvfs)) {
 		for (i = 0; i < size; i++) {
 			vclk = cmucal_get_node(ACPM_VCLK_TYPE | i);
-			if (vclk == NULL)
-				continue;
-			if (strstr(vclk->name, dvfs_name) != NULL) {
-				dvfs = fvmap_header[i].dvfs_type;
+			if (vclk && strstr(vclk->name, name))
 				break;
-			}
 		}
+		if (i == size)
+			return -EINVAL;
+		dvfs = map[i].dvfs_type;
 	}
 
-	if (!dvfs)
-		return -EINVAL;
-
 	ret = fvmap_patch(dvfs, rate, volt);
-	if (ret)
-		return ret;
 
-	return count;
+	return ret ? ret : count;
 }
 
 static struct kobj_attribute patch =
@@ -816,10 +1226,20 @@ static const struct attribute_group fvmap_group = {
 	.attrs = fvmap_attrs,
 };
 
+/* unchained_gpu_steps=0 on the command line: only Samsung's own GPU speeds */
+static bool gpu_steps = true;
+
+static int __init get_gpu_steps(char *s)
+{
+	return kstrtobool(s, &gpu_steps);
+}
+early_param("unchained_gpu_steps", get_gpu_steps);
+
 int fvmap_init(void __iomem *sram_base)
 {
 	void __iomem *map_base;
 	struct kobject *kobj;
+	int ret;
 
 	map_base = kzalloc(FVMAP_SIZE, GFP_KERNEL);
 
@@ -827,6 +1247,12 @@ int fvmap_init(void __iomem *sram_base)
 	sram_fvmap_base = sram_base;
 	pr_info("%s:fvmap initialize %pK\n", __func__, sram_base);
 	fvmap_copy_from_sram(fvmap_base, sram_base);
+
+	ret = gpu_steps ? fvmap_extend(ACPM_DVFS_G3D, gpu_extra, ARRAY_SIZE(gpu_extra)) : 0;
+	if (ret)
+		pr_err("unchained: no extra GPU speeds (%d)\n", ret);
+	fvmap_keep_stock();
+
 	print_fvmap(NULL, 0, 0);
 
 	kobj = kobject_create_and_add("fvmap", power_kobj);

@@ -54,7 +54,14 @@ struct _clock_info {
 	bool unlock_freqs;
 };
 
+/* number of the GPU in the power firmware's table */
+#define GPU_DVFS_TYPE 4
+
 int gpex_clock_sysfs_init(struct _clock_info *_clk_info);
+
+void gpex_unchained_init(struct _clock_info *info);
+void gpex_unchained_sysfs_init(void);
+int gpex_unchained_ceiling(void);
 
 int gpex_clock_update_time_in_state(int clock);
 int gpex_clock_init_time_in_state(void);

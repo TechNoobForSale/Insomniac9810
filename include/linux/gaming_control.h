@@ -60,12 +60,12 @@ extern int thermal_bypass_gaming(void);
 extern int fake_freq_gaming(int id);
 extern unsigned long cal_dfs_check_gaming_mode(unsigned int id);
 #else
-static bool gaming_mode = 0;
-static void game_option(struct task_struct *tsk, enum game_opts opts) {};
-static bool battery_idle_gaming(void) {return false;};
-static int thermal_bypass_gaming(void) {return 0;};
-static int fake_freq_gaming(int id) {return 0;};
-static unsigned long cal_dfs_check_gaming_mode(unsigned int id) {return 0;};
+#define gaming_mode false
+static inline void game_option(struct task_struct *tsk, enum game_opts opts) {}
+static inline bool battery_idle_gaming(void) { return false; }
+static inline int thermal_bypass_gaming(void) { return 0; }
+static inline int fake_freq_gaming(int id) { return 0; }
+static inline unsigned long cal_dfs_check_gaming_mode(unsigned int id) { return 0; }
 #endif /* CONFIG_GAMING_CONTROL */
 
 #endif /* _GAMING_CONTROL_H_ */
