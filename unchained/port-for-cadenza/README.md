@@ -78,7 +78,7 @@ The last line is real and not solved yet. It comes from the faster crossbar and 
 - **After a crash** the phone stays at stock speeds, and the steps can be chosen again 3 minutes after the start. The driver reads that from `sec_debug.reset_reason` on the command line, which Samsung's bootloader writes.
 - **Deep sleep:** it goes back to stock before and comes on again after. This is the part with the least testing on a real phone.
 - Percent margins for MIF and INT are only remembered while a step is on, and come back with the stock row.
-- The display clock is held at 534 MHz or below, where Samsung's device tree ends anyway. Its 640 MHz step would use the same PLL as the crossbar.
+- **Your 640 MHz display step (2ca67af6b) runs at 534 MHz with this patch.** That step is the only user of PLL_SHARED3, and the patch sets this PLL to up to 1166 MHz for the crossbar. `cal_dfs_set_rate()` in `cal-if.c` therefore turns every request above 534 into 534. Devfreq may still show 640. **Don't take that limit out while a faster crossbar step is in use:** the display's bus would get the crossbar's 1166 MHz instead of 640. It is one or the other: 640 for the display, or a faster crossbar. The RAM step alone doesn't need this PLL, but keeping 640 next to it takes a small change in the driver that isn't in this patch.
 - **S9 and S9+** have the same chip and firmware design, but 4 or 6 GB, maybe with RAM from another maker. Nobody has tested that. Start with `ram_oc_auto=0` and small steps there, and have a backup of your data: wrong RAM can damage files.
 
 ## How it works
