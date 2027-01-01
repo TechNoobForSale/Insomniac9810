@@ -575,8 +575,14 @@ static void fvmap_copy_from_sram(void __iomem *map_base, void __iomem *sram_base
 
 		old = sram_base + fvmap_header[i].o_ratevolt;
 		new = map_base + fvmap_header[i].o_ratevolt;
-		
-		optimize_rate_volt_table(old, fvmap_header[i].num_of_lv);
+
+		/*
+		 * Insomniac: never sort the RAM's voltages. Samsung leaves low
+		 * dummy values in the unused 2002/2093 rows, so sorting moved the
+		 * 1794 MHz voltage up to the top row and ran the RAM 25 mV too low.
+		 */
+		if (vclk->margin_id != MARGIN_MIF)
+			optimize_rate_volt_table(old, fvmap_header[i].num_of_lv);
 
 		check_percent_margin(old, fvmap_header[i].num_of_lv);
 
