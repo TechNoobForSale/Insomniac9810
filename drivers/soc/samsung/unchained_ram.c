@@ -143,8 +143,16 @@ static void wr8(u32 off, u8 v)
 }
 
 static u32 pll_m(void __iomem *reg) { return readl(reg) >> 16 & 0x3ff; }
-/* what the RAM runs at, kHz: the rows below 1352 MHz halve the PLL's clock */
-static u32 ram_khz(void) { return KHZ(pll_m(mif + PLL_MIF)) >> (readl(mif + PLL_MIF) & 7); }
+/*
+ * What the RAM runs at, kHz: 26 MHz x M / P / 2^S / 2. P is 3, only 1539 MHz has 5.
+ * Below 1014 MHz the RAM gets its clock from elsewhere and this PLL is off.
+ */
+static u32 ram_khz(void)
+{
+	u32 v = readl(mif + PLL_MIF), m = v >> 16 & 0x3ff, p = v >> 8 & 0x3f;
+
+	return m && p ? 13000 * m / p >> (v & 7) : cal_dfs_cached_get_rate(ACPM_DVFS_MIF);
+}
 static u32 pll_khz(u32 off)
 {
 	u32 v = readl(cmu + off), p = v >> 8 & 0x3f;
