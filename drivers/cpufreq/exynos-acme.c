@@ -141,6 +141,23 @@ static bool static_governor(struct cpufreq_policy *policy)
 	return false;
 }
 
+/*
+ * performance and powersave choose a clock only once. When a limit of PM QoS
+ * changes, after deep sleep or with a cluster that comes back, somebody has to
+ * choose again for them. userspace stays as it was set.
+ */
+static unsigned int static_freq(struct cpufreq_policy *policy)
+{
+	struct cpufreq_governor *gov = READ_ONCE(policy->governor);
+
+	if (gov && !strcmp(gov->name, "performance"))
+		return policy->max;
+	if (gov && !strcmp(gov->name, "powersave"))
+		return policy->min;
+
+	return 0;
+}
+
 static unsigned int index_to_freq(struct cpufreq_frequency_table *table,
 					unsigned int index)
 {
@@ -187,11 +204,8 @@ static unsigned int apply_pm_qos(struct exynos_cpufreq_domain *domain,
 	unsigned int freq;
 	int qos_min, qos_max;
 
-	/*
-	 * In case of static governor, it should garantee to scale to
-	 * target, it does not apply PM QoS.
-	 */
-	if (static_governor(policy))
+	/* userspace gets the clock that it asked for, PM QoS doesn't count */
+	if (static_governor(policy) && !static_freq(policy))
 		return target_freq;
 
 	qos_min = pm_qos_request(domain->pm_qos_min_class);
@@ -256,6 +270,24 @@ fail_scale:
 	return ret;
 }
 
+static bool static_domain(struct exynos_cpufreq_domain *domain)
+{
+	struct cpufreq_policy *policy;
+	struct cpumask mask;
+	bool ret;
+
+	cpumask_and(&mask, &domain->cpus, cpu_online_mask);
+	if (cpumask_empty(&mask))
+		return false;
+	policy = cpufreq_cpu_get(cpumask_first(&mask));
+	if (!policy)
+		return false;
+	ret = static_governor(policy);
+	cpufreq_cpu_put(policy);
+
+	return ret;
+}
+
 static int update_freq(struct exynos_cpufreq_domain *domain,
 					 unsigned int freq)
 {
@@ -274,8 +306,12 @@ static int update_freq(struct exynos_cpufreq_domain *domain,
 		return -EINVAL;
 
 	if (static_governor(policy)) {
-		cpufreq_cpu_put(policy);
-		return 0;
+		freq = static_freq(policy);
+		if (!freq) {
+			cpufreq_cpu_put(policy);
+			return 0;
+		}
+		freq = apply_pm_qos(domain, policy, freq);
 	}
 
 	ret = __cpufreq_driver_target(policy, freq, CPUFREQ_RELATION_H);
@@ -334,8 +370,10 @@ static int __exynos_cpufreq_target(struct cpufreq_policy *policy,
 
 	mutex_lock(&domain->lock);
 
-	if (!domain->enabled)
+	if (!domain->enabled) {
+		ret = -EBUSY;
 		goto out;
+	}
 
 	if (domain->old != get_freq(domain))
 		pr_err("oops, inconsistency between domain->old:%d, real clk:%d\n",
@@ -582,7 +620,7 @@ static int exynos_cpufreq_pm_qos_callback(struct notifier_block *nb,
 	ret = need_update_freq(domain, pm_qos_class, val);
 	if (ret < 0)
 		return NOTIFY_BAD;
-	if (!ret)
+	if (!ret && !static_domain(domain))
 		return NOTIFY_OK;
 
 	if (update_freq(domain, val))

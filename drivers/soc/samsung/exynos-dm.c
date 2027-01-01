@@ -990,6 +990,19 @@ static int max_constraint_data_updater(enum exynos_dm_type dm_type, int cnt)
 }
 
 /*
+ * -EBUSY comes from a CPU cluster that may not change its clock now, because it
+ * sleeps. Noting the new clock all the same would make the DM drop every later
+ * request for it: the performance governor then stayed at the sleep's clock.
+ */
+static void dm_scale(struct exynos_dm_data *dm, unsigned int relation)
+{
+	if (dm->freq_scaler &&
+	    dm->freq_scaler(dm->dm_type, dm->target_freq, relation) != -EBUSY)
+		dm->cur_freq = dm->target_freq;
+	dm->constraint_checked = 0;
+}
+
+/*
  * Scaling Callback
  * Call callback function in each DVFS drivers to scaling frequency
  */
@@ -1006,13 +1019,8 @@ static int scaling_callback(enum dvfs_direction dir, unsigned int relation)
 					continue;
 
 				dm = &exynos_dm->dm_data[min_order[i]];
-				if (dm->constraint_checked) {
-					if (dm->freq_scaler) {
-						dm->freq_scaler(dm->dm_type, dm->target_freq, relation);
-						dm->cur_freq = dm->target_freq;
-					}
-					dm->constraint_checked = 0;
-				}
+				if (dm->constraint_checked)
+					dm_scale(dm, relation);
 			}
 		} else if (max_order[0] == 0 && max_flag == true) {
 			for (i = DM_TYPE_END; i > 0; i--) {
@@ -1020,13 +1028,8 @@ static int scaling_callback(enum dvfs_direction dir, unsigned int relation)
 					continue;
 
 				dm = &exynos_dm->dm_data[max_order[i]];
-				if (dm->constraint_checked) {
-					if (dm->freq_scaler) {
-						dm->freq_scaler(dm->dm_type, dm->target_freq, relation);
-						dm->cur_freq = dm->target_freq;
-					}
-					dm->constraint_checked = 0;
-				}
+				if (dm->constraint_checked)
+					dm_scale(dm, relation);
 			}
 		}
 		break;
@@ -1037,13 +1040,8 @@ static int scaling_callback(enum dvfs_direction dir, unsigned int relation)
 					continue;
 
 				dm = &exynos_dm->dm_data[min_order[i]];
-				if (dm->constraint_checked) {
-					if (dm->freq_scaler) {
-						dm->freq_scaler(dm->dm_type, dm->target_freq, relation);
-						dm->cur_freq = dm->target_freq;
-					}
-					dm->constraint_checked = 0;
-				}
+				if (dm->constraint_checked)
+					dm_scale(dm, relation);
 			}
 		} else if (max_order[0] == 0) {
 			for (i = 1; i <= DM_TYPE_END; i++) {
@@ -1051,13 +1049,8 @@ static int scaling_callback(enum dvfs_direction dir, unsigned int relation)
 					continue;
 
 				dm = &exynos_dm->dm_data[max_order[i]];
-				if (dm->constraint_checked) {
-					if (dm->freq_scaler) {
-						dm->freq_scaler(dm->dm_type, dm->target_freq, relation);
-						dm->cur_freq = dm->target_freq;
-					}
-					dm->constraint_checked = 0;
-				}
+				if (dm->constraint_checked)
+					dm_scale(dm, relation);
 			}
 		}
 		break;
@@ -1070,13 +1063,8 @@ static int scaling_callback(enum dvfs_direction dir, unsigned int relation)
 			continue;
 
 		dm = &exynos_dm->dm_data[min_order[i]];
-		if (dm->constraint_checked) {
-			if (dm->freq_scaler) {
-				dm->freq_scaler(dm->dm_type, dm->target_freq, relation);
-				dm->cur_freq = dm->target_freq;
-			}
-			dm->constraint_checked = 0;
-		}
+		if (dm->constraint_checked)
+			dm_scale(dm, relation);
 	}
 
 	max_flag = false;
