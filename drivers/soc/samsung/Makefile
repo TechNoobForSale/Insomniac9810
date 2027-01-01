@@ -63,3 +63,6 @@ obj-$(CONFIG_EXYNOS_HDCP2)  += exynos-hdcp/
 
 # secmem
 obj-$(CONFIG_ARCH_EXYNOS)	+= secmem.o
+
+# Unchained9810: RAM and crossbar steps, HeatGuard
+obj-$(CONFIG_UNCHAINED)	+= unchained.o unchained_ram.o unchained_heat.o

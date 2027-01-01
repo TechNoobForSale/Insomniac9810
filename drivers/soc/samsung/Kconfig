@@ -181,6 +181,16 @@ config EXYNOS_SECURE_LOG
 	help
 	  Support Exynos Secure Log
 
+config UNCHAINED
+	bool "Unchained9810: RAM and crossbar steps, HeatGuard"
+	depends on SOC_EXYNOS9810 && ACPM_DVFS
+	default y
+	help
+	  Faster top steps for the RAM (up to 2106 MHz) and for the crossbar
+	  between CPU, GPU and RAM (up to 1166 MHz), see
+	  drivers/soc/samsung/unchained_ram.c. And HeatGuard, which slows CPU and
+	  GPU down in single steps at 98 C, see unchained_heat.c.
+
 config SAMSUNG_VST_CAL
 	bool "Support NAD VST Calibration"
 	default n
