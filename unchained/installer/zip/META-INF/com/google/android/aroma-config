@@ -40,7 +40,7 @@ viewbox(
     "  DATE\t\t: <b><#selectbg_g>" + ini_get("rom_date") + "</#></b>\n\n\n" +
     "The phone always starts at stock CPU and GPU clocks. Faster steps are chosen in the app.\n\n" +
     "RAM 2106 MHz and crossbar 1166 MHz switch on 90 seconds after the start, and stay off after a crash.\n\n" +
-    "Magisk and the device tree stay as they are.\n\n\n" +
+    "Needs Android 12 or newer. No other kernel has to be installed first. Magisk stays.\n\n\n" +
     "Press Next to continue.",
 
     "@welcome"

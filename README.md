@@ -17,7 +17,7 @@
 
 ## Read this first
 
-* **Galaxy Note 9 with Exynos only**, and **xxTR v46 has to be installed already**. S9 and S9+ have the same chip, but nobody has tried it there.
+* **Galaxy Note 9 with Exynos only, Android 12 or newer.** No other kernel has to be installed first. S9 and S9+ have the same chip, but nobody has tried it there.
 * The phone always starts at stock CPU and GPU clocks. RAM and crossbar switch on by themselves 90 seconds after the start, and stay off after a crash.
 * Magisk stays. SELinux is permissive unless you choose something else in the installer, because Noble ROM needs that.
 * Kernel, apps and benchmarks go on showing 1794 MHz RAM. That is only the name of the step. The real clock is in `/sys/kernel/unchained/clocks`.

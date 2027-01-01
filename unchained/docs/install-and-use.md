@@ -2,9 +2,9 @@
 
 ## What you need
 
-* A **Galaxy Note 9 with Exynos** (SM-N960F or SM-N960N). The installer refuses other phones. The Snapdragon models are completely different.
-* **xxTR kernel v46 already installed**, or an earlier version of this kernel. Only the kernel itself is replaced, so xxTR's device tree and ramdisk stay in use. That is also why Magisk survives.
-* A ROM that runs with xxTR's "LATEST" kernel. Tested with Noble ROM 2.B (Android 12, One UI 4.1).
+* A **Galaxy Note 9 with Exynos** (SM-N960F). The installer refuses other phones. The Snapdragon models are completely different. On the Korean SM-N960N, xxTR v46 has to be installed first, because nobody has tried our device tree there.
+* **Android 12 or newer**, and a ROM that runs with xxTR's "LATEST" kernel, like Noble ROM 2.A and newer. Tested with Noble ROM 2.B (Android 12, One UI 4.1). The installer refuses older Android versions.
+* **No other kernel has to be installed first.** The zip brings its kernel and its device tree. Only the ramdisk of your boot image stays in use, and that is why Magisk survives.
 * TWRP, and a **backup of the boot partition** made there. It is your way back.
 
 ## Install
@@ -15,6 +15,8 @@
 4. Restart.
 
 If the phone doesn't start: back to TWRP, restore *Boot*.
+
+The device tree names the file system of the system, vendor and odm partitions. The zip holds one for ext4 and one for erofs, and the installer reads the partitions themselves to choose. If they are mixed, it keeps an installed xxTR device tree, or stops.
 
 The installer also looks at the start script that xxTR's installer wrote (`/odm/etc/init/init.services.rc`). Only the lines that raise the CPU clocks at every start are taken out. The original is kept as `/odm/etc/init.services.rc.xxTR`.
 

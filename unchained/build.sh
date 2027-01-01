@@ -11,5 +11,11 @@ c=arch/arm64/configs
 (cat $c/exynos9810_defconfig; echo; cat $c/exynos9810-crownlte_defconfig) > $c/exynos9810_temp_defconfig
 make exynos9810_temp_defconfig; rm $c/exynos9810_temp_defconfig
 make -j"$(nproc)" Image modules
+# the device tree names the file system of system, vendor and odm: one for ext4, one for erofs
+d=arch/arm64/boot/dts/exynos/exynos9810-crownlte_common.dtsi; o=$(mktemp -d); cp $d $o/dtsi; trap 'cp $o/dtsi $d; rm -rf $o' EXIT
+for f in ext4 erofs; do
+	sed 's/type = "ext4"/type = "'$f'"/' $o/dtsi > $d; [ "$(grep -c "type = \"$f\"" $d)" = 3 ]
+	make -j"$(nproc)" dtb.img; cp arch/arm64/boot/dtb.img $o/$f.img
+done
 v=$(sed -n 's/^CONFIG_LOCALVERSION="-Unchained9810-\(.*\)"/\1/p' .config)
-bash unchained/installer/pack.sh arch/arm64/boot/Image "$v" "$(LC_ALL=C date '+%-d %B %Y')" "Unchained9810-$v.zip"
+bash unchained/installer/pack.sh arch/arm64/boot/Image "$v" "$(LC_ALL=C date '+%-d %B %Y')" "Unchained9810-$v.zip" $o/ext4.img $o/erofs.img

@@ -1,9 +1,9 @@
 ### AnyKernel3 Ramdisk Mod Script
 ## osm0sis @ xda-developers
 ## Unchained9810 for the Galaxy Note 9 (SM-N960F), based on xxTR v46 by xxmustafacooTR.
-## It replaces only the kernel inside the boot image. The ramdisk with Magisk and the
-## device tree stay as they are. In xxTR's start script (/odm/etc/init/init.services.rc)
-## only the lines that raise the CPU clocks at every start are taken out.
+## It brings its kernel and its device tree, no other kernel has to be installed before.
+## The ramdisk with Magisk stays as it is. If xxTR's start script is there
+## (/odm/etc/init/init.services.rc), only the lines that raise the CPU clocks are taken out.
 
 ### AnyKernel setup
 # global properties
@@ -46,13 +46,52 @@ split_boot; # the ramdisk is not unpacked, so it stays as it is
 cd $SPLITIMG;
 [ -f kernel ] && [ -f ramdisk.cpio ] && [ -f extra ] || abort "This boot image has no kernel, ramdisk or device tree of its own. Nothing was changed.";
 
-# only on top of xxTR (or an Insomniac or Unchained kernel): its device tree and ramdisk stay in use
-old=$(strings kernel 2>/dev/null | grep -m1 'Linux version 4.9');
-[ "$old" ] || old=$(grep -a -o -m1 'Linux version 4\.9[^(]*' kernel);
+old=$(strings kernel 2>/dev/null | grep -m1 'Linux version [0-9]');
+[ "$old" ] || old=$(grep -a -o -m1 'Linux version [0-9][^(]*' kernel);
+ui_print "Now installed: $(echo "${old:-Linux version unknown}" | cut -d' ' -f3)";
 case "$old" in
-  *xxTR*|*Insomniac*|*Unchained*) ui_print "Now installed: $(echo "$old" | cut -d' ' -f3)";;
-  *) abort "xxTR is not installed in the boot partition (found: ${old:-no name}). Nothing was changed.";;
+  *xxTR*|*Insomniac*|*Unchained*) family=1;;
+  *) family=;;
 esac;
+
+# the kernel starts the init of the ramdisk. Without one the phone would hang
+magiskboot cpio ramdisk.cpio "exists init" || abort "The ramdisk of this boot image has no init, so the phone would not start. Install your ROM's own boot image first. Nothing was changed.";
+
+# the ROM: the drivers for Wi-Fi and vibration are those for Android 12 and newer
+if grep -qE ' /system(_root)? ' /proc/mounts; then
+  for i in /system/build.prop /system_root/system/build.prop; do
+    [ "$sdk" ] || { [ -f $i ] && sdk=$(file_getprop $i ro.build.version.sdk) && oneui=$(file_getprop $i ro.build.version.sep); };
+  done;
+fi;
+case "$sdk" in
+  [0-9]|[12][0-9]|30) abort "This ROM is older than Android 12 (API $sdk). The kernel needs Android 12 or newer. Nothing was changed.";;
+  [0-9]*) ui_print "ROM: Android API $sdk$([ "$oneui" ] || echo ", without One UI. That was not tested")";;
+  *) ui_print "ROM: could not be read. It has to be Android 12 or newer";;
+esac;
+
+# The device tree names the file system of system, vendor and odm, and there is one for each
+# file system. The partitions themselves say which one it has to be.
+fs_of() {
+  local dev=/dev/block/platform/11120000.ufs/by-name/$1;
+  [ -e $dev ] || { echo none; return; };
+  case "$(dd if=$dev bs=1 skip=1024 count=4 2>/dev/null | od -An -tx1 | tr -d ' \n')" in
+    e2e1f5e0) echo erofs; return;;
+    1020f5f2) echo f2fs; return;;
+  esac;
+  [ "$(dd if=$dev bs=1 skip=1080 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')" = 53ef ] && echo ext4 || echo unknown;
+}
+fs="$(fs_of SYSTEM) $(fs_of VENDOR) $(fs_of ODM)";
+case "$model$loader" in *N960N*) korean=1;; *) korean=;; esac;
+if [ ! "$korean" ] && [ "$fs" = "ext4 ext4 ext4" -o "$fs" = "erofs erofs erofs" ]; then
+  cp -f $AKHOME/dtb-${fs%% *}.img $AKHOME/dt || abort "The device tree is missing in the zip. Nothing was changed.";
+  ui_print "Device tree: Unchained9810, for ${fs%% *}";
+elif [ "$family" ]; then
+  ui_print "Device tree: the installed one stays ($fs)";
+elif [ "$korean" ]; then
+  abort "On the SM-N960N xxTR v46 has to be installed first: this zip's device tree was not tested on that model. Nothing was changed.";
+else
+  abort "No device tree for these file systems of system, vendor and odm: $fs. All three have to be ext4, or all three erofs. Nothing was changed.";
+fi;
 
 magiskboot cpio ramdisk.cpio test;
 case $? in
@@ -80,7 +119,7 @@ if ! strings Image | grep -q "custom_enforcing=$mode " || strings Image | grep "
 fi;
 ui_print "Selinux: $what";
 
-flash_boot; # writes the new kernel with the old ramdisk and device tree
+flash_boot; # writes the new kernel and device tree with the old ramdisk
 ## end boot install
 
 
@@ -117,5 +156,5 @@ for part in /odm /vendor; do
 done;
 sync;
 [ $done = 2 ] && ui_print "Start script: could not be changed. The kernel is installed, but xxTR's old script still raises the CPU clocks at every start";
-[ $done = 0 ] && ui_print "Start script: none of xxTR's found";
+[ $done = 0 ] && ui_print "Start script: none of xxTR's found, nothing to clean";
 ui_print "The phone now starts at stock clocks";

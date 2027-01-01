@@ -7,7 +7,7 @@ export NDK=/path/to/android-ndk-r28c
 ./unchained/build.sh
 ```
 
-The script makes the config out of `exynos9810_defconfig` and `exynos9810-crownlte_defconfig`, builds `Image`, and packs `Unchained9810-<version>.zip` with the installer.
+The script makes the config out of `exynos9810_defconfig` and `exynos9810-crownlte_defconfig`, builds `Image` and two device trees (for ext4 and for erofs), and packs `Unchained9810-<version>.zip` with the installer.
 
 * The compiler options (47 `-mllvm` lines, Polly, `-mcpu=exynos-m3`) are xxmustafacooTR's. They are worth about 10 % in CPU benchmarks.
 * `CONFIG_LOCALVERSION` in `exynos9810_defconfig` holds the name and version.
