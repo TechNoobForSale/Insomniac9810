@@ -1,0 +1,12 @@
+#!/bin/busybox sh
+B=/bin/busybox
+$B mkdir -p /proc /dev /sys /tmp
+$B mount -t devtmpfs devtmpfs /dev; $B mount -t proc proc /proc; $B mount -t sysfs sysfs /sys
+$B --install -s /bin; export PATH=/bin
+say() { while IFS= read -r l; do echo "TEST $l" > /dev/kmsg; done; }
+cat /proc/version | say
+/a/quite/long/folder/name/regs ${SEC:-20} 2>&1 | say
+/a/quite/long/folder/name/regs ${SEC:-20} 2>&1 | say
+free | say
+echo "TEST end" > /dev/kmsg
+sleep 1000

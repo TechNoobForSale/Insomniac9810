@@ -1,0 +1,30 @@
+# Copyright (C) 2012 The Android Open Source Project
+#
+# IMPORTANT: Do not create world writable files or directories.
+# This is a common source of Android security bugs.
+#
+
+# KERNEL SETTINGS
+on init
+    chown system system /sys/power/cpuhotplug/governor/dual_freq
+    chown system system /sys/power/cpuhotplug/governor/triple_freq
+    chown system system /sys/power/cpuhotplug/governor/quad_freq
+    chown system system /sys/power/cpuhotplug/governor/dual_freq
+    chmod /sys/power/cpuhotplug/governor/dual_freq
+    chown system system /sys/power/cpuhotplug/governor/triple_freq
+    chmod /sys/power/cpuhotplug/governor/triple_freq
+    chown system system /sys/power/cpuhotplug/governor/quad_freq
+    chmod /sys/power/cpuhotplug/governor/quad_freq
+	write /sys/kernel/mm/ksm/deferred_timer 1
+# Custom Freqs and Optimizations
+    write /sys/power/cpuhotplug/governor/dual_freq 2704000
+    write /sys/power/cpuhotplug/governor/triple_freq 2314000
+    write /sys/power/cpuhotplug/governor/quad_freq 2314000
+    write /sys/devices/platform/17500000.mali/highspeed_clock 598000
+    write /sys/devices/platform/17500000.mali/unlock_freqs 1
+    write /sys/power/unlock_freqs 1
+    write /sys/devices/system/cpu/cpufreq/policy0/schedutil/exp_util 1
+    write /sys/devices/system/cpu/cpufreq/policy4/schedutil/exp_util 1
+    write /dev/stune/top-app/schedtune.boost 20
+# End of script
+    write /sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq 2886000

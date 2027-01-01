@@ -1,0 +1,88 @@
+### LICENSE:
+#
+# Copyright (C) 2011 Ahmad Amarullah ( http://amarullz.com/ )
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+### Unchained9810: shortened from the installer of xxTR v46 by xxmustafacooTR.
+### Left out: boot image, file system, rom, hotplug and boot frequencies.
+
+ini_set("rom_name",             "Unchained9810");
+ini_set("rom_version",          "@VERSION@");
+ini_set("rom_author",           "TechNoobForSale, based on xxTR by xxmustafacooTR");
+ini_set("rom_device",           "Galaxy Note 9 (SM-N960F)");
+ini_set("rom_date",             "@DATE@");
+
+ini_set("force_colorspace","rgba");
+
+fontresload( "0", "ttf/Roboto-Regular.ttf", "12" );
+fontresload( "1", "ttf/Roboto-Regular.ttf", "18" );
+
+splash(1500, "splash/unchained");
+theme("xxmustafacooTR");
+
+viewbox(
+    "\nUnchained9810",
+
+    "<@center>\nfor <b>" + ini_get("rom_device") + "</b>\n\n</@>" +
+    "\n\n  VERSION\t: <b><#selectbg_g>" + ini_get("rom_version") + "</#></b>\n" +
+    "  BASED ON\t: <b><#selectbg_g>xxTR v46 by xxmustafacooTR</#></b>\n" +
+    "  DATE\t\t: <b><#selectbg_g>" + ini_get("rom_date") + "</#></b>\n\n\n" +
+    "The phone always starts at stock CPU and GPU clocks. Faster steps are chosen in the app.\n\n" +
+    "RAM 2106 MHz and crossbar 1166 MHz switch on 90 seconds after the start, and stay off after a crash.\n\n" +
+    "Magisk and the device tree stay as they are.\n\n\n" +
+    "Press Next to continue.",
+
+    "@welcome"
+);
+
+selectbox(
+  "\nSelinux","<@center><b>\nChoose the Selinux mode\n</b></@>","","selinux.prop",
+  "PERMISSIVE","Noble ROM and other ported roms need this. Leave it here if you are not sure",1,
+  "FAKE ENFORCING","Permissive, but apps are told that it is enforcing",0,
+  "ENFORCING","Only for stock roms. Ported roms will not start",0,
+  "DEFAULT","Android decides, so enforcing on most roms",0
+);
+
+menubox(
+  "\nUnchained9810",
+  "<@center>\nReady to install\n\n</@>",
+  "",
+  "menu.prop",
+  "Install the kernel","","@install",
+  "Leave without changes","","@trash"
+);
+
+if prop("menu.prop","selected")=="2"
+then
+  exit("");
+endif;
+
+setvar("retstatus",
+install(
+  "\nInstalling",
+  "<@center>\nInstalling the kernel...\nPlease wait...</@>",
+  "")
+);
+
+ini_set("text_next", "Finish");
+
+if getvar("retstatus")=="0" then
+  viewbox(
+  "\nDone",
+  "<@center>\nUnchained9810 is installed.\n\nRestart the phone now.\n\n\n</@>",
+  "@welcome"
+);
+else
+   viewbox("\nNot installed","\n\nThe installer stopped with status " + getvar("retstatus") + ".\nThe lines above say why.","@warning");
+endif;

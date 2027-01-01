@@ -1,0 +1,27 @@
+#!/bin/busybox sh
+B=/bin/busybox
+$B mkdir -p /proc /dev /sys /tmp
+$B mount -t devtmpfs devtmpfs /dev; $B mount -t proc proc /proc; $B mount -t sysfs sysfs /sys
+$B --install -s /bin; export PATH=/bin
+U=/sys/kernel/unchained
+say() { echo "TEST $*" > /dev/kmsg; }
+st() { say "$1: state $(cat $U/state) | ram $(cat $U/ram) | crossbar $(cat $U/crossbar) | clocks $(cat $U/clocks)"; }
+w() { if echo "$2" > $U/$1 2>/dev/null; then st "$1 '$2' ok"; else st "$1 '$2' REFUSED"; fi; }
+insmod /fakehw.ko
+insmod /kdriver.ko $(grep -o "k_[a-z]*=[0-9a-z]*" /proc/cmdline | sed s/k_//)
+st start; say "steps $(cat $U/ram_steps | tr '\n' ';') $(cat $U/crossbar_steps | tr '\n' ';')"
+w ram "2054"; w crossbar "1132 812"
+w ram 2106 ; w crossbar 1166
+sleep 6
+st "after the boot wait"
+sleep 2
+echo sleep > $U/event; st asleep; w ram "2054 850"; echo wake > $U/event; st awake
+for v in "2106 900" "2106 1000" "2106 700" "2200" "2002" "hello" "2106 951" "1794 900" "1846 760" "stock"; do w ram "$v"; done
+for v in "1166 850" "1166 780" "1200" "1066" "1100" "1166" ; do w crossbar "$v"; done
+echo 2 > /sys/module/kdriver/parameters/fail; w ram "2106"; w ram "2106"
+echo 1 > /sys/module/fakehw/parameters/nolock; w crossbar 1132; echo 0 > /sys/module/fakehw/parameters/nolock; w crossbar 1132
+echo 1 > /sys/module/fakehw/parameters/stuck; w ram 2054; echo 0 > /sys/module/fakehw/parameters/stuck; w ram 2106; w crossbar 1166
+echo reboot > $U/event; st "before the restart"
+say "left over $(cat /proc/fakediff)"
+echo "TEST end" > /dev/kmsg
+sleep 1000

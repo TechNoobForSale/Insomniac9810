@@ -1,0 +1,11 @@
+exynos_powermode_cpu_hotplug_init
+exynos_chipid_init
+exynos_set_seh_address
+exynos_pm_drvinit
+exynos_acpm_binary_update
+exynos_pm_inform_init
+hdcp_init
+exyswd_rng_init
+exynos_gpu_cooling_init
+exynos_set_debug_mem
+cpuidle_profile_init
