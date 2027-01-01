@@ -10,7 +10,7 @@ cp ${BUSYBOX:?a static arm64 busybox} $R/sbin/; for a in $(qemu-aarch64-static $
 i=0; while read m; do cp $K/$m $R/mod/$(printf %02d $i).ko; i=$((i+1)); done < $K/order.txt
 cat > $R/sbin/getprop <<P
 #!/sbin/sh
-case "\$1" in ro.boot.em.model) echo "${MODEL-SM-N960F}";; ro.boot.bootloader) echo N960FXXU9FVH1;; esac
+case "\$1" in ro.boot.em.model) echo "${MODEL-SM-N960F}";; ro.boot.bootloader) echo "${LOADER-N960FXXU9FVH1}";; esac
 P
 chmod 755 $R/sbin/getprop
 echo "/dev/block/platform/11120000.ufs/by-name/ODM /odm ext4 rw 0 0" > $R/etc/fstab

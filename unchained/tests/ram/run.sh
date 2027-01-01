@@ -16,6 +16,6 @@ llvm-strip --strip-debug -o $W/kdriver.ko $W/mod/k/kdriver.ko; llvm-strip --stri
 cp $H/init $W/init; chmod 755 $W/init; cp $BUSYBOX $W/bin/busybox
 cd $W && printf 'init\nbin\nbin/busybox\nfakehw.ko\nkdriver.ko\n' | cpio -o -H newc 2>/dev/null | gzip > initrd.gz
 dtc -q -o virt.dtb $H/../qemu/virt.dts
-SK=$(paste -sd, $H/../qemu/skip.txt)
+SK=$(paste -sd, $H/../qemu/skip.txt),unchained_init  # the test brings the driver along, the built in one has to stay away
 timeout 200 python3 $T/qemu_boot.py $KBUILD --kaslr --seconds ${SEC:-120} --initrd initrd.gz --dtb virt.dtb --load $SRAM@0x7f000000 --until "TEST end" --until "Kernel panic" --until "Internal error" --append "initcall_blacklist=$SK ignore_loglevel printk.devkmsg=on $*" > log.txt 2>&1
 grep "TEST\|unchained\|ram_oc\|fvmap:\|event:\|kdriver\|Kernel panic\|Internal error" log.txt | sed -E 's/^ *([0-9.]+) [0-9] [^ ]+ +/\1 /' | cut -c1-${COL:-230}
